@@ -15,7 +15,6 @@
  */
 
 const { Readable, Transform } = require("node:stream");
-const { once } = require("node:events");
 
 /**
  * A read that was refused, a file that could not be read, or a platform with no
@@ -631,6 +630,8 @@ class XlsxWriteStream extends Transform {
   /** The sheet the native writer currently has selected. */
   #selected = null;
   #finished = false;
+  /** Resolves the wait of a file chunk pushed past the readable high-water mark. */
+  #resumeRead = null;
 
   constructor(options) {
     const batchSize = requireWriteBatchSize(options);
@@ -934,10 +935,24 @@ class XlsxWriteStream extends Transform {
         return;
       }
 
+      if (this.destroyed) {
+        return;
+      }
       if (!this.push(chunk)) {
-        await once(this, "drain");
+        // The writable side has ended by now, so its `drain` never fires: the
+        // signal that the consumer wants more is the next `_read`.
+        await new Promise((resolve) => {
+          this.#resumeRead = resolve;
+        });
       }
     }
+  }
+
+  _read(size) {
+    const resume = this.#resumeRead;
+    this.#resumeRead = null;
+    resume?.();
+    super._read(size);
   }
 
   _destroy(error, callback) {
@@ -947,6 +962,10 @@ class XlsxWriteStream extends Transform {
     if (!this.#finished) {
       this.#sink.close();
     }
+    // Nothing reads a destroyed stream, so a wait for the next read ends here.
+    const resume = this.#resumeRead;
+    this.#resumeRead = null;
+    resume?.();
     callback(error);
   }
 }

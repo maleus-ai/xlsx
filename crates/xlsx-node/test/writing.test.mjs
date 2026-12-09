@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import {
@@ -195,6 +195,104 @@ test("the output arrives in pieces rather than as one buffer", async () => {
     Math.max(...sizes) < 1 << 20,
     `largest chunk was ${Math.max(...sizes)} bytes`,
   );
+});
+
+test("a consumer slower than the assembly still receives the whole file", async () => {
+  // The archive comes out of `_flush`, after the writable side has ended, so
+  // waiting for the readable side to be pulled again cannot go through the
+  // writable side's `drain`: that event never fires there, and an export into a
+  // slow socket stalled half way with no error. Each chunk is acknowledged a few
+  // milliseconds late, so the readable buffer fills well past its high-water
+  // mark several times over.
+  const ROWS = 20_000;
+  const file = output("slow-consumer");
+  const fd = fs.openSync(file, "w");
+  let chunks = 0;
+  const slow = new Writable({
+    highWaterMark: 1024,
+    write(chunk, _encoding, callback) {
+      chunks += 1;
+      fs.writeSync(fd, chunk);
+      setTimeout(callback, 2);
+    },
+  });
+
+  const stream = writeWorkbook({
+    columns: [{ header: "Id" }, { header: "Label" }, { header: "Note" }],
+  });
+  const rows = Readable.from(
+    (function* () {
+      for (let row = 0; row < ROWS; row += 1) {
+        yield [row, `label-${row}`, `a note long enough to weigh ${row}`];
+      }
+    })(),
+    { objectMode: true },
+  );
+
+  let timer;
+  const stalled = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      stream.destroy();
+      reject(new Error(`the export stalled after ${chunks} chunks`));
+    }, 20_000);
+  });
+  try {
+    await Promise.race([pipeline(rows, stream, slow), stalled]);
+  } finally {
+    clearTimeout(timer);
+    fs.closeSync(fd);
+  }
+
+  assert.ok(
+    chunks > 10,
+    `only ${chunks} chunks, too few to apply backpressure`,
+  );
+  const back = await collect(readRows(file, PERMISSIVE));
+  assert.equal(back.length, ROWS + 1);
+  assert.deepEqual(back[0], ["Id", "Label", "Note"]);
+  assert.deepEqual(back[1], [0, "label-0", "a note long enough to weigh 0"]);
+  assert.deepEqual(back[ROWS], [
+    ROWS - 1,
+    `label-${ROWS - 1}`,
+    `a note long enough to weigh ${ROWS - 1}`,
+  ]);
+});
+
+test("destroying the stream while the file waits on its consumer ends the flush", async () => {
+  // A consumer that walks away mid-file must not leave the loop that pulls the
+  // archive out waiting for a read that will never come.
+  const stream = writeWorkbook({});
+  let flushed = false;
+  const flush = stream._flush;
+  stream._flush = (callback) =>
+    flush.call(stream, (error) => {
+      flushed = true;
+      callback(error);
+    });
+
+  // Takes the first chunk and never acknowledges it.
+  stream.pipe(new Writable({ highWaterMark: 1, write() {} }));
+  for (let row = 0; row < 20_000; row += 1) {
+    stream.write([row, `label-${row}`, `a note long enough to weigh ${row}`]);
+  }
+  stream.end();
+
+  const until = async (condition, what) => {
+    const deadline = Date.now() + 20_000;
+    while (!condition()) {
+      if (Date.now() > deadline) {
+        throw new Error(`timed out waiting for ${what}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+
+  await until(
+    () => stream.readableLength >= stream.readableHighWaterMark,
+    "the readable buffer to fill",
+  );
+  stream.destroy();
+  await until(() => flushed, "the flush to end after destroy()");
 });
 
 test("abandoning the stream gives the spill file back", async () => {

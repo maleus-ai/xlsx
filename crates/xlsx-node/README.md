@@ -246,7 +246,7 @@ the archive does not hold, or outside it, is `CORRUPT`.
 Reading takes two mandatory budgets:
 
 - `maxRows` (or `maxCells` for `readCells`) is what the sheet may yield, header included, raised on the row or cell that crosses it.
-- `maxDecompressedBytes` is what the archive may expand to, and guards against zip/sheet bombs
+- `maxDecompressedBytes` is what the archive may expand to, and guards against zip/sheet bombs. The text a cell copies from a shared string is charged against it too, since a cell of a few bytes of XML can ask for a whole string again.
 
 Only the five predefined XML entities are resolved; any entity a document
 declares is an error, not an expansion.

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use calamine::{open_workbook, Xlsx, XlsxError};
+use calamine::{open_workbook, DataRef, Xlsx, XlsxError};
 
 use crate::budget::{enforce_decompressed_budget, map_zip_error};
 use crate::cursor::SheetCursor;
@@ -37,14 +37,17 @@ const MAX_BATCH_CELLS: usize = 1 << 20;
 pub struct ReaderOptions {
     /// Total bytes the archive may expand to.
     ///
-    /// Two things are charged against it, because both are ways an archive
-    /// turns small into large:
+    /// Three things are charged against it, because all three are ways an
+    /// archive turns small into large:
     ///
     /// * what actually leaves the inflater, every entry counted;
     /// * the blank values a sheet's own geometry implies. A cell reference far
     ///   to the right makes a row that wide and every row after it is padded to
     ///   match, so two kilobytes of XML can ask for a gigabyte of values
-    ///   without one extra byte leaving the inflater.
+    ///   without one extra byte leaving the inflater;
+    /// * the text of the shared strings the cells copy. A cell names a shared
+    ///   string by its index, so thirty bytes of XML ask for the whole string
+    ///   again on every cell that repeats it.
     pub max_decompressed_bytes: u64,
 
     /// Rows the selected sheet may yield. Counted on rows handed back, header
@@ -126,6 +129,9 @@ pub struct XlsxReader {
     rows_emitted: u64,
     /// Blank values handed out so far, charged against the byte budget.
     blank_bytes: u64,
+    /// Shared string text the selected sheet's cells copied, charged against
+    /// the byte budget.
+    copied_bytes: u64,
     exhausted: bool,
 }
 
@@ -182,6 +188,7 @@ impl XlsxReader {
             width: 0,
             rows_emitted: 0,
             blank_bytes: 0,
+            copied_bytes: 0,
             exhausted: false,
         })
     }
@@ -231,6 +238,7 @@ impl XlsxReader {
         self.width = 0;
         self.rows_emitted = 0;
         self.blank_bytes = 0;
+        self.copied_bytes = 0;
         self.exhausted = false;
 
         Ok(())
@@ -285,6 +293,18 @@ impl XlsxReader {
 
             let (row_index, column_index) = cell.get_position();
             check_position(row_index, column_index)?;
+
+            // Charged before the copy is made: the cell that crosses the
+            // budget is refused without its text ever being allocated.
+            if let DataRef::SharedString(text) = cell.get_value() {
+                self.copied_bytes = self.copied_bytes.saturating_add(text.len() as u64);
+                if self.charged() > self.options.max_decompressed_bytes {
+                    return Err(ReadError::DecompressedBudgetExceeded {
+                        limit: self.options.max_decompressed_bytes,
+                        entry: format!("text copied into the cells of sheet {:?}", self.selected),
+                    });
+                }
+            }
 
             // `Cell` hands out its value by reference only. The clone is free
             // for shared strings, which are borrowed `&str`, and copies once for
@@ -346,8 +366,7 @@ impl XlsxReader {
         let blanks = (self.width as u64).saturating_sub(populated);
         self.blank_bytes = self.blank_bytes.saturating_add(blanks * BYTES_PER_CELL);
 
-        let charged = self.decompressed_bytes.saturating_add(self.blank_bytes);
-        if charged > self.options.max_decompressed_bytes {
+        if self.charged() > self.options.max_decompressed_bytes {
             return Err(ReadError::DecompressedBudgetExceeded {
                 limit: self.options.max_decompressed_bytes,
                 entry: format!("blank cells in sheet {:?}", self.selected),
@@ -359,6 +378,14 @@ impl XlsxReader {
         batch.push(Row { row: index, values });
 
         Ok(added)
+    }
+
+    /// Bytes charged against the byte budget so far: the archive's expansion,
+    /// the blanks and the shared string text of the selected sheet.
+    fn charged(&self) -> u64 {
+        self.decompressed_bytes
+            .saturating_add(self.blank_bytes)
+            .saturating_add(self.copied_bytes)
     }
 }
 

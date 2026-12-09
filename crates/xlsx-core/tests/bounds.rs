@@ -110,6 +110,33 @@ fn rows_padded_out_to_a_far_column_are_charged_against_the_byte_budget() {
 }
 
 #[test]
+fn shared_string_text_the_rows_copy_is_charged_against_the_byte_budget() {
+    // One 64 KiB string, named by index from every row: the archive inflates
+    // to well under the budget, and its rows copy 256 MiB of text.
+    let mut reader = XlsxReader::open(
+        &fixture("bomb-shared-string-copies"),
+        budget(EIGHT_MIB, 1 << 20),
+    )
+    .expect("open within budget");
+
+    let mut delivered = 0;
+    let error = loop {
+        match reader.next_batch(1 << 16) {
+            Ok(Some(batch)) => delivered += batch.len(),
+            Ok(None) => panic!("the copies were not charged"),
+            Err(error) => break error,
+        }
+    };
+
+    assert_eq!(error.code(), "DECOMPRESSED_BUDGET_EXCEEDED");
+    assert!(
+        error.to_string().contains("text copied into the cells"),
+        "the error must say where the expansion came from: {error}"
+    );
+    assert_eq!(delivered, 0, "refused within the first batch");
+}
+
+#[test]
 fn a_batch_comes_back_short_rather_than_holding_a_wide_sheet_whole() {
     // Same workbook, with a budget that authorises the expansion. The rows are
     // legitimately 16 384 wide, so `next_batch(1000)` would hand back sixteen

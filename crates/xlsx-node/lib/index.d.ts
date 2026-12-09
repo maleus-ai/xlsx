@@ -91,7 +91,9 @@ export interface BudgetOptions {
    * And it charges the blank values a sheet's geometry implies. A cell
    * reference far to the right makes a row that wide and every row after it is
    * padded to match, so two kilobytes of XML can ask for a gigabyte of values
-   * without one extra byte leaving the inflater.
+   * without one extra byte leaving the inflater. It also charges the text a
+   * cell copies from a shared string: a cell names it by index, so a few bytes
+   * of XML ask for the whole string again on every cell that repeats it.
    *
    * Required. There is no permissive default: a bound nobody set survives
    * review because it is invisible, and is discovered in production. To read

@@ -4,6 +4,40 @@ Every notable change to `@maleus/xlsx`, newest first. The format follows [Keep a
 
 A breaking change names its entry in the migration recipe: the first version of every major ships one under `migrations/`, at the root of the package, written to be applied step by step — by a person or by a coding agent.
 
+## [1.0.0] — 2026-12-09
+
+The first stable release of 1.x, published under the `latest` dist-tag. This section gathers every change since 0.5.1, so that a consumer coming from it reads this one; the release candidates' sections below record them as they shipped.
+
+### Changed
+
+All breaking; recipe: [migrations/1.0.0.md](migrations/1.0.0.md).
+
+- **Breaking** — `listSheets` is `peekSheets` (`peek-sheets`).
+- **Breaking** — `xlsxRows` is `readRows`, and `XlsxRowsOptions` is `ReadRowsOptions` (`read-rows`).
+- **Breaking** — a row is `{ row, values }`: `row` is its 0-based position in the sheet, so a row after a gap says where it sits (`row-object`).
+- **Breaking** — `SheetInfo` is `{ name, sheetId, state }`: `state` tells `hidden` from `veryHidden`, and `sheetId` is the identifier the workbook declares (`sheet-info-state`).
+- **Breaking** — a sheet whose state the format does not define, or that declares no numeric `sheetId`, is refused with `CORRUPT` (`unknown-sheet-state-corrupt`).
+- **Breaking** — `xlsxWriteStream` is `writeWorkbook`, and `XlsxWriteStreamOptions` is `WriteWorkbookOptions` (`write-workbook`).
+- **Breaking** — a row naming its sheet carries `values`, not `data` (`sheet-row-values`).
+- **Breaking** — `XlsxErrorCode` is documented as open: a minor version may add a code (`error-code-open-union`).
+
+### Added
+
+- `inspectSheet`: everything a sheet declares besides its cells — merged ranges, data validations and conditional formats (`x14` included), tables, comments, hyperlinks, panes, column definitions, hidden rows, protection, autofilter, picture count. Every part read is charged against the byte budget, and so are the copy of its target each hyperlink receives and the memory every record built from those parts takes beyond its text.
+- `inspectWorkbook`: sheets, defined names, document properties, date system, the extensions the workbook declares, the kinds of parts the package carries, and the cell styles — each with its alignment, referring by index (`numFmtRef`, `fontRef`, `fillRef`) to the number formats, fonts and fills held once in their own tables — as ECMA-376 declares them. Reads no sheet.
+- `readCells`, a stream of every cell a sheet declares with its type, its formula — shared formulas expanded — and the index of its style, bounded by a new `maxCells` budget and the `CELL_BUDGET_EXCEEDED` code.
+- `parseRef` and `toA1`, pure helpers between an A1 reference and 0-based positions.
+- The package ships this changelog, and a migration recipe for every breaking version under `migrations/`.
+- Release candidates are published under the `next` dist-tag; `latest` only ever names a stable version.
+
+### Fixed
+
+- `writeWorkbook` (`xlsxWriteStream` in 0.5) no longer stalls while the finished file streams out to a consumer slower than the assembly. Once the readable buffer passed its high-water mark the stream waited for the writable side's `drain`, which never fires after `end()`: the output stopped part way with no error, the writing thread stayed blocked and the spill files stayed on disk until the stream was destroyed. It now resumes on the next read, and destroying the stream ends that wait.
+
+### Security
+
+- `readRows` (`xlsxRows` in 0.5) charges the text its cells copy from shared strings against `maxDecompressedBytes`, as `readCells` does. A cell names a shared string by its index, so a workbook of a few kilobytes repeating one long string on every row asked for gigabytes of text, under the budget, and exhausted the memory of the process instead of being refused. The cell that crosses the budget is refused with `DECOMPRESSED_BUDGET_EXCEEDED`, before its text is copied. A workbook read under a tight budget can be refused where it was accepted, when its rows repeat long strings.
+
 ## [1.0.0-rc.2] — 2026-11-15
 
 The second release candidate of 1.0.0, published under the `next` dist-tag.
