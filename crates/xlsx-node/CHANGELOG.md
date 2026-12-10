@@ -4,6 +4,12 @@ Every notable change to `@maleus/xlsx`, newest first. The format follows [Keep a
 
 A breaking change names its entry in the migration recipe: the first version of every major ships one under `migrations/`, at the root of the package, written to be applied step by step — by a person or by a coding agent.
 
+## [1.0.1] — 2026-12-10
+
+### Fixed
+
+- The recipe `migrations/1.0.0.md` finds every row object still written `{ sheet, data }`: its Detect rubric of `sheet-row-values` starts from the sources piped into `writeWorkbook` and searches the keys in any order, shorthand and multi-line objects included, where it missed `{ sheet: name, data }`. Its Verify rubric requires the export test that reads two sheets back. The library itself does not change.
+
 ## [1.0.0] — 2026-12-09
 
 The first stable release of 1.x, published under the `latest` dist-tag. This section gathers every change since 0.5.1, so that a consumer coming from it reads this one; the release candidates' sections below record them as they shipped.
